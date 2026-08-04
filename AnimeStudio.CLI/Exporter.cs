@@ -9,6 +9,33 @@ namespace AnimeStudio.CLI
 {
     internal static class Exporter
     {
+        /// <summary>
+        /// When set, every AnimationClip loaded in the current session is embedded into each
+        /// exported Animator/GameObject FBX. Set by the --model_with_anims switch.
+        /// </summary>
+        public static bool EmbedAllAnimationClips = false;
+
+        /// <summary>
+        /// Every AnimationClip parsed in the current session, populated by Program.Run when
+        /// --model_with_anims is active.
+        /// </summary>
+        public static List<AnimationClip> AnimationClipPool = new List<AnimationClip>();
+
+        /// <summary>
+        /// Decides which clips a model export should embed. An explicitly supplied list always
+        /// wins; otherwise fall back to the session-wide pool when embedding is enabled. Returns
+        /// null to preserve the original behaviour of letting ModelConverter walk the
+        /// AnimatorController itself.
+        /// </summary>
+        private static AnimationClip[] ResolveAnimationClips(List<AssetItem> animationList)
+        {
+            if (animationList != null)
+                return animationList.Select(x => (AnimationClip)x.Asset).ToArray();
+            if (EmbedAllAnimationClips && AnimationClipPool.Count > 0)
+                return AnimationClipPool.ToArray();
+            return null;
+        }
+
         public static bool ExportTexture2D(AssetItem item, string exportPath)
         {
             var m_Texture2D = (Texture2D)item.Asset;
@@ -370,8 +397,11 @@ namespace AnimeStudio.CLI
                 uvs = JsonConvert.DeserializeObject<Dictionary<string, (bool, int)>>(Properties.Settings.Default.uvs),
                 texs = JsonConvert.DeserializeObject<Dictionary<string, int>>(Properties.Settings.Default.texs),
             };
-            var convert = animationList != null
-                ? new ModelConverter(m_Animator, options, animationList.Select(x => (AnimationClip)x.Asset).ToArray())
+            var clips = ResolveAnimationClips(animationList);
+            if (clips != null)
+                Logger.Info($"Embedding {clips.Length} AnimationClip(s) into Animator {item.Text}...");
+            var convert = clips != null
+                ? new ModelConverter(m_Animator, options, clips)
                 : new ModelConverter(m_Animator, options);
             if (options.exportMaterials)
             {
@@ -408,8 +438,11 @@ namespace AnimeStudio.CLI
                 uvs = JsonConvert.DeserializeObject<Dictionary<string, (bool, int)>>(Properties.Settings.Default.uvs),
                 texs = JsonConvert.DeserializeObject<Dictionary<string, int>>(Properties.Settings.Default.texs),
             };
-            var convert = animationList != null
-                ? new ModelConverter(gameObject, options, animationList.Select(x => (AnimationClip)x.Asset).ToArray())
+            var clips = ResolveAnimationClips(animationList);
+            if (clips != null)
+                Logger.Info($"Embedding {clips.Length} AnimationClip(s) into GameObject {gameObject.m_Name}...");
+            var convert = clips != null
+                ? new ModelConverter(gameObject, options, clips)
                 : new ModelConverter(gameObject, options);
             
             if (convert.MeshList.Count == 0)

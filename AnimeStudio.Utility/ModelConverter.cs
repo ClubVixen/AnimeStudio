@@ -24,6 +24,15 @@ namespace AnimeStudio
         private Dictionary<Transform, ImportedFrame> transformDictionary = new Dictionary<Transform, ImportedFrame>();
         Dictionary<uint, string> morphChannelNames = new Dictionary<uint, string>();
 
+        // Bone-binding diagnostics. A curve whose path cannot be matched against the exported
+        // skeleton silently produces a track bound to nothing, which is why a clip can export
+        // "successfully" and still refuse to play. Track it per clip so the failure is visible.
+        private int resolvedCurveCount;
+        private int unresolvedCurveCount;
+        private HashSet<string> unresolvedPaths = new HashSet<string>();
+        private int skippedBindingCount;
+        private HashSet<ClassIDType> skippedBindingTypes = new HashSet<ClassIDType>();
+
         public ModelConverter(GameObject m_GameObject, Options options, AnimationClip[] animationList = null)
         {
             this.options = options;
@@ -105,7 +114,12 @@ namespace AnimeStudio
 
         private void InitWithAnimator(Animator m_Animator)
         {
-            if (m_Animator.m_Avatar.TryGet(out var m_Avatar))
+            // An explicit override wins. ZZZ ships several distinct Avatars under the same name in
+            // different blocks, so the PPtr can resolve to the wrong one (or fail outright) and
+            // the caller may need to try each candidate in turn.
+            if (options.avatarOverride != null)
+                avatar = options.avatarOverride;
+            else if (m_Animator.m_Avatar.TryGet(out var m_Avatar))
                 avatar = m_Avatar;
 
             m_Animator.m_GameObject.TryGet(out var m_GameObject);
@@ -119,6 +133,12 @@ namespace AnimeStudio
             {
                 ConvertTransforms(m_Transform, null);
                 DeoptimizeTransformHierarchy();
+                // The transform hierarchy was optimized away, so the Transform-based walk below
+                // cannot produce the real bone paths. Without this, bonePathHash stays empty and
+                // GetPathFromHash can only fall back to the Avatar's m_TOS - any bone the Avatar
+                // does not list resolves to "unknown <hash>" and its curves end up bound to
+                // nothing. Rebuild the table from the hierarchy Deoptimize just reconstructed.
+                CreateBonePathHash(RootFrame);
             }
             else
             {
@@ -630,7 +650,17 @@ namespace AnimeStudio
         private string FixBonePath(string path)
         {
             var frame = RootFrame.FindFrameByPath(path);
-            return frame?.Path;
+            if (frame == null)
+            {
+                unresolvedCurveCount++;
+                if (!string.IsNullOrEmpty(path))
+                {
+                    unresolvedPaths.Add(path);
+                }
+                return null;
+            }
+            resolvedCurveCount++;
+            return frame.Path;
         }
 
         private static string GetTransformPathByFather(Transform transform)
@@ -808,6 +838,18 @@ namespace AnimeStudio
                 iAnim.SampleRate = animationClip.m_SampleRate;
                 iAnim.TrackList = new List<ImportedAnimationKeyframedTrack>();
                 AnimationList.Add(iAnim);
+
+                resolvedCurveCount = 0;
+                unresolvedCurveCount = 0;
+                unresolvedPaths.Clear();
+                skippedBindingCount = 0;
+                skippedBindingTypes.Clear();
+
+                // A single clip that fails to decompress (typically an assert inside the native
+                // ACL library) used to take the whole model export down with it. Isolate each
+                // clip so one bad one only costs that clip.
+                try
+                {
                 if (animationClip.m_Legacy)
                 {
                     foreach (var m_CompressedRotationCurve in animationClip.m_CompressedRotationCurves)
@@ -977,6 +1019,65 @@ namespace AnimeStudio
                         }
                     }
                 }
+                }
+                catch (Exception ex)
+                {
+                    // Drop the half-built clip rather than emitting a corrupt track list.
+                    AnimationList.Remove(iAnim);
+                    Logger.Error($"[Anim] {name}: failed to convert, skipping this clip. The rest of the model will still export.\r\n{ex.Message}");
+                    continue;
+                }
+
+                ReportBindingResult(name);
+            }
+        }
+
+        /// <summary>
+        /// Reports how many of a clip's curves actually bound to a bone in the exported skeleton.
+        /// Unbound curves are written to the FBX attached to nothing, so a clip can look like it
+        /// exported fine and still be completely inert in Blender/Maya. A low match rate means the
+        /// clip was authored against a different skeleton than the model being exported, or that
+        /// the model's Avatar was not loaded in the same session.
+        /// </summary>
+        private void ReportBindingResult(string clipName)
+        {
+            var total = resolvedCurveCount + unresolvedCurveCount;
+
+            if (skippedBindingCount > 0)
+            {
+                var types = string.Join(", ", skippedBindingTypes);
+                // Only worth warning about when the skipped bindings actually outweigh the bone
+                // curves - that is the signature of a real Humanoid/muscle clip. A small tail of
+                // them alongside a healthy transform track count is normal and harmless.
+                if (skippedBindingCount > total)
+                {
+                    Logger.Warning($"[Anim] {clipName}: skipped {skippedBindingCount} non-Transform binding(s) [{types}] vs only {total} bone curve(s). This looks like a Unity Humanoid/muscle clip, which cannot be converted to bone tracks - retarget it in Blender/Unity instead.");
+                }
+                else
+                {
+                    Logger.Debug($"[Anim] {clipName}: skipped {skippedBindingCount} non-Transform binding(s) [{types}] (normal alongside {total} bone curves).");
+                }
+            }
+
+            if (total == 0)
+            {
+                Logger.Warning($"[Anim] {clipName}: no bone curves were read at all - this clip will be empty.");
+                return;
+            }
+
+            var percent = resolvedCurveCount * 100.0 / total;
+            if (unresolvedCurveCount == 0)
+            {
+                Logger.Info($"[Anim] {clipName}: bound {resolvedCurveCount}/{total} curves (100%).");
+                return;
+            }
+
+            Logger.Warning($"[Anim] {clipName}: bound {resolvedCurveCount}/{total} curves ({percent:F1}%) - {unresolvedCurveCount} curve(s) matched no bone and will be inert.");
+
+            var sample = unresolvedPaths.Take(10).ToList();
+            if (sample.Count > 0)
+            {
+                Logger.Debug($"[Anim] {clipName}: unmatched paths (first {sample.Count} of {unresolvedPaths.Count}): {string.Join(", ", sample)}");
             }
         }
 
@@ -1058,6 +1159,12 @@ namespace AnimeStudio
             }
             else
             {
+                // Not a Transform or BlendShape binding. Unity Humanoid clips store muscle curves
+                // here, and there is no way to turn those back into bone transforms without the
+                // Avatar's human description, so they are dropped. Count them so a humanoid clip
+                // is distinguishable from a skeleton mismatch in the export log.
+                skippedBindingCount++;
+                skippedBindingTypes.Add(binding.typeID);
                 curveIndex++;
             }
         }
@@ -1096,6 +1203,38 @@ namespace AnimeStudio
             {
                 if (pptr.TryGet(out var child))
                     CreateBonePathHash(child);
+            }
+        }
+
+        /// <summary>
+        /// Builds bonePathHash from a reconstructed ImportedFrame hierarchy. Used for models whose
+        /// transform hierarchy was optimized away, where the Transform-based overload cannot see
+        /// the real bone paths. Mirrors that overload: hash the full path, then every successive
+        /// suffix, because clips may reference a bone by a path relative to any ancestor.
+        /// </summary>
+        private void CreateBonePathHash(ImportedFrame frame)
+        {
+            if (frame == null)
+                return;
+
+            var name = frame.Path;
+            var crc = new SevenZip.CRC();
+            var bytes = Encoding.UTF8.GetBytes(name);
+            crc.Update(bytes, 0, (uint)bytes.Length);
+            bonePathHash[crc.GetDigest()] = name;
+            int index;
+            while ((index = name.IndexOf("/", StringComparison.Ordinal)) >= 0)
+            {
+                name = name.Substring(index + 1);
+                crc = new SevenZip.CRC();
+                bytes = Encoding.UTF8.GetBytes(name);
+                crc.Update(bytes, 0, (uint)bytes.Length);
+                bonePathHash[crc.GetDigest()] = name;
+            }
+
+            for (var i = 0; i < frame.Count; i++)
+            {
+                CreateBonePathHash(frame[i]);
             }
         }
 
@@ -1176,6 +1315,11 @@ namespace AnimeStudio
             public ImageFormat imageFormat;
             public Game game;
             public bool collectAnimations;
+            /// <summary>
+            /// Forces a specific Avatar instead of resolving m_Animator.m_Avatar. Used to retry an
+            /// export against each candidate Avatar when several share a name across blocks.
+            /// </summary>
+            public Avatar avatarOverride;
             public bool exportMaterials;
             public HashSet<Material> materials;
             public Dictionary<string, (bool, int)> uvs;

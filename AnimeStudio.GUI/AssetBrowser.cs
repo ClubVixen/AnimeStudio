@@ -201,10 +201,34 @@ namespace AnimeStudio.GUI
             }
             if (filePaths.Count != 0 && !filePaths.Any(string.IsNullOrEmpty))
             {
-                Logger.Info("Loading...");
+                // Hold Shift to merge into the current session instead of replacing it, so you can
+                // load the animation clips first and then add the animators (or the Avatar block)
+                // without losing what is already loaded.
+                var additive = ModifierKeys.HasFlag(Keys.Shift);
+                Logger.Info(additive ? "Adding to current session..." : "Loading...");
                 bringMainToFront();
-                _parent.Invoke(() => _parent.updateGame((int)ResourceMap.GetGameType()));
-                _parent.Invoke(() => _parent.LoadPaths(files, filePaths.ToArray()));
+
+                // updateGame() calls ResetForm() internally, which clears assetsManager. Calling it
+                // unconditionally would wipe the session before an additive load could merge into
+                // it, and would reassign Studio.Game from ResourceMap - which yields a plain
+                // "Normal" game if the map has no game type, breaking .blk loading with
+                // "Game type mismatch, Expected Mhy but got Normal". Only switch when it actually
+                // changes, and never during an additive load.
+                var targetGame = (int)ResourceMap.GetGameType();
+                var currentGame = Properties.Settings.Default.selectedGame;
+                if (targetGame != currentGame)
+                {
+                    if (additive)
+                    {
+                        Logger.Warning("These assets map to a different game than the loaded session; keeping the current game selection.");
+                    }
+                    else
+                    {
+                        _parent.Invoke(() => _parent.updateGame(targetGame));
+                    }
+                }
+
+                _parent.Invoke(() => _parent.LoadPaths(files, additive, filePaths.ToArray()));
             }
         }
         private async void exportSelected_Click(object sender, EventArgs e)

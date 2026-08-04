@@ -101,6 +101,24 @@ namespace AnimeStudio.GUI
             InitializeLogger();
             InitalizeOptions();
             FMODinit();
+            InitializeTypeFilterMultiSelect();
+        }
+
+        /// <summary>
+        /// The type filter already supports multiple checked entries - FilterAssetList collects
+        /// every checked item - but the dropdown closed after each click, so ticking a second type
+        /// meant reopening the menu and it behaved like a single selection. Keep it open when the
+        /// close was caused by clicking an item.
+        /// </summary>
+        private void InitializeTypeFilterMultiSelect()
+        {
+            filterTypeToolStripMenuItem.DropDown.Closing += (sender, e) =>
+            {
+                if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked)
+                {
+                    e.Cancel = true;
+                }
+            };
         }
 
         private void ApplyTheme()
@@ -358,12 +376,33 @@ namespace AnimeStudio.GUI
             return true;
         }
 
-        public async void LoadPaths(List<AssetFilterDataItem> filterData, params string[] paths)
+        public void LoadPaths(List<AssetFilterDataItem> filterData, params string[] paths)
+        {
+            LoadPaths(filterData, false, paths);
+        }
+
+        /// <summary>
+        /// Loads paths, optionally merging into the currently loaded session instead of replacing
+        /// it. AssetsManager.LoadFiles appends to assetsFileList, so additive loading is just a
+        /// matter of not calling ResetForm first. Lets you load the animations, then the animators,
+        /// and have both resident - which is required for cross-bundle PPtr resolution.
+        /// </summary>
+        public async void LoadPaths(List<AssetFilterDataItem> filterData, bool additive, params string[] paths)
         {
             long totalSize = GetTotalSize(paths);
             if (!SizeWarning(totalSize)) return;
 
-            ResetForm();
+            if (additive)
+            {
+                Logger.Info($"Adding {paths.Length} path(s) to the existing session ({assetsManager.assetsFileList.Count} file(s) already loaded)...");
+                // Keep the loaded assets, but clear the views so the rebuild does not duplicate
+                // everything that is already listed.
+                ResetForm(false);
+            }
+            else
+            {
+                ResetForm();
+            }
             assetsManager.SpecifyUnityVersion = specifyUnityVersion.Text;
             assetsManager.Game = Studio.Game;
             if (filterData != null)
@@ -1663,11 +1702,23 @@ namespace AnimeStudio.GUI
             }
         }
 
-        public void ResetForm()
+        public void ResetForm() => ResetForm(true);
+
+        /// <summary>
+        /// Resets the UI. When clearLoadedFiles is false the loaded assets stay in memory and only
+        /// the views are cleared, so BuildAssetStructures can repopulate from the full session
+        /// without duplicating what was already listed. BuildAssetData only ever appends to
+        /// exportableAssets, and the scene tree and filter menu are appended to as well, so this
+        /// has to run before every rebuild - including additive loads.
+        /// </summary>
+        public void ResetForm(bool clearLoadedFiles)
         {
             Text = $"AnimeStudio v{System.Windows.Forms.Application.ProductVersion}";
-            assetsManager.Clear();
-            assemblyLoader.Clear();
+            if (clearLoadedFiles)
+            {
+                assetsManager.Clear();
+                assemblyLoader.Clear();
+            }
             exportableAssets.Clear();
             visibleAssets.Clear();
             sceneTreeView.Nodes.Clear();

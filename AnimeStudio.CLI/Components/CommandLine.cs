@@ -36,6 +36,8 @@ namespace AnimeStudio.CLI
                 optionsBinder.Key,
                 optionsBinder.AIFile,
                 optionsBinder.DummyDllFolder,
+                optionsBinder.LoadAll,
+                optionsBinder.ModelWithAnims,
                 optionsBinder.Input,
                 optionsBinder.Output
             };
@@ -62,6 +64,8 @@ namespace AnimeStudio.CLI
         public byte Key { get; set; }
         public FileInfo AIFile { get; set; }
         public DirectoryInfo DummyDllFolder { get; set; }
+        public bool LoadAll { get; set; }
+        public bool ModelWithAnims { get; set; }
         public FileInfo Input { get; set; }
         public DirectoryInfo Output { get; set; }
     }
@@ -83,6 +87,8 @@ namespace AnimeStudio.CLI
         public readonly Option<byte> Key;
         public readonly Option<FileInfo> AIFile;
         public readonly Option<DirectoryInfo> DummyDllFolder;
+        public readonly Option<bool> LoadAll;
+        public readonly Option<bool> ModelWithAnims;
         public readonly Argument<FileInfo> Input;
         public readonly Argument<DirectoryInfo> Output;
 
@@ -162,6 +168,8 @@ namespace AnimeStudio.CLI
             AssetExportType = new Option<ExportType>("--export_type", "Specify how assets should be exported.");
             AIFile = new Option<FileInfo>("--ai_file", "Specify asset_index json file path (to recover GI containers).").LegalFilePathsOnly();
             DummyDllFolder = new Option<DirectoryInfo>("--dummy_dlls", "Specify DummyDll path.").LegalFilePathsOnly();
+            LoadAll = new Option<bool>("--load_all", "Load every input file into a single session before exporting, instead of one file at a time. Required for cross-bundle PPtr resolution (model + avatar + animation clips).");
+            ModelWithAnims = new Option<bool>("--model_with_anims", "Embed every loaded AnimationClip into each exported Animator/GameObject FBX. Implies --load_all.");
             Input = new Argument<FileInfo>("input_path", "Input file/folder.").LegalFilePathsOnly();
             Output = new Argument<DirectoryInfo>("output_path", "Output folder.").LegalFilePathsOnly();
 
@@ -250,6 +258,8 @@ namespace AnimeStudio.CLI
             Key = bindingContext.ParseResult.GetValueForOption(Key),
             AIFile = bindingContext.ParseResult.GetValueForOption(AIFile),
             DummyDllFolder = bindingContext.ParseResult.GetValueForOption(DummyDllFolder),
+            LoadAll = bindingContext.ParseResult.GetValueForOption(LoadAll),
+            ModelWithAnims = bindingContext.ParseResult.GetValueForOption(ModelWithAnims),
             Input = bindingContext.ParseResult.GetValueForArgument(Input),
             Output = bindingContext.ParseResult.GetValueForArgument(Output)
         };

@@ -437,6 +437,85 @@ namespace AnimeStudio.GUI
             return true;
         }
 
+        /// <summary>
+        /// Builds a ModelConverter, retrying against every loaded Avatar if the default one fails.
+        /// ZZZ ships several different Avatars under the same name in different blocks, so
+        /// m_Animator.m_Avatar can resolve to the wrong skeleton (or not resolve at all), which
+        /// surfaces as "Transform hierarchy has been optimized, but can't find Avatar to
+        /// deoptimize." Each attempt gets a fresh converter because construction mutates state.
+        /// </summary>
+        private static ModelConverter BuildWithBestAvatar(Animator m_Animator, ModelConverter.Options options, AnimationClip[] clips, string label)
+        {
+            ModelConverter Build()
+            {
+                return clips != null
+                    ? new ModelConverter(m_Animator, options, clips)
+                    : new ModelConverter(m_Animator, options);
+            }
+
+            // First attempt: whatever the Animator's own PPtr resolves to.
+            try
+            {
+                return Build();
+            }
+            catch (Exception firstEx)
+            {
+                Logger.Warning($"[Avatar] {label}: default Avatar failed ({firstEx.Message.Trim()}). Trying other loaded Avatars...");
+            }
+
+            var candidates = Studio.exportableAssets
+                .Select(x => x.Asset)
+                .OfType<Avatar>()
+                .Distinct()
+                .ToList();
+
+            // Avatars are not exportable by default, so also sweep the loaded files directly.
+            if (candidates.Count == 0)
+            {
+                candidates = Studio.assetsManager.assetsFileList
+                    .SelectMany(f => f.Objects)
+                    .OfType<Avatar>()
+                    .Distinct()
+                    .ToList();
+            }
+
+            if (candidates.Count == 0)
+            {
+                Logger.Error($"[Avatar] {label}: no Avatar objects are loaded at all. Load the block containing the character's Avatar and retry.");
+                return null;
+            }
+
+            // Prefer same-named Avatars, they are the most likely correct skeleton.
+            m_Animator.m_Avatar.TryGet(out var referenced);
+            var wantedName = referenced?.m_Name;
+            if (!string.IsNullOrEmpty(wantedName))
+            {
+                candidates = candidates
+                    .OrderByDescending(a => a.m_Name == wantedName)
+                    .ToList();
+            }
+
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                var candidate = candidates[i];
+                options.avatarOverride = candidate;
+                try
+                {
+                    var converter = Build();
+                    Logger.Info($"[Avatar] {label}: succeeded with Avatar '{candidate.m_Name}' (candidate {i + 1} of {candidates.Count}).");
+                    return converter;
+                }
+                catch (Exception ex)
+                {
+                    Logger.Debug($"[Avatar] {label}: candidate '{candidate.m_Name}' failed - {ex.Message.Trim()}");
+                }
+            }
+
+            options.avatarOverride = null;
+            Logger.Error($"[Avatar] {label}: all {candidates.Count} loaded Avatar(s) failed. The correct Avatar block is probably not loaded.");
+            return null;
+        }
+
         public static bool ExportAnimator(AssetItem item, string exportPath, List<AssetItem> animationList = null)
         {
             if (!TryExportFolder(exportPath, item, out var exportFullPath))
@@ -454,9 +533,10 @@ namespace AnimeStudio.GUI
                 uvs = JsonConvert.DeserializeObject<Dictionary<string, (bool, int)>>(Properties.Settings.Default.uvs),
                 texs = JsonConvert.DeserializeObject<Dictionary<string, int>>(Properties.Settings.Default.texs),
             };
-            var convert = animationList != null
-                ? new ModelConverter(m_Animator, options, animationList.Select(x => (AnimationClip)x.Asset).ToArray())
-                : new ModelConverter(m_Animator, options);
+            var clips = animationList?.Select(x => (AnimationClip)x.Asset).ToArray();
+            var convert = BuildWithBestAvatar(m_Animator, options, clips, item.Text);
+            if (convert == null)
+                return false;
             if (options.exportMaterials)
             {
                 var materialExportPath = Path.Combine(Path.GetDirectoryName(exportFullPath), "Materials");

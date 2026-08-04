@@ -93,7 +93,10 @@ namespace ACLLibs
             {
                 return IntPtr.Zero;
             }
-            base_ptr = Marshal.AllocHGlobal(data.Length + 8);
+            // Aligning up to 16 can advance the pointer by as much as 15 bytes, so 8 bytes of
+            // slack is not enough - the copy could run past the end of the allocation and corrupt
+            // the heap. Allocate a full 16 bytes of headroom.
+            base_ptr = Marshal.AllocHGlobal(data.Length + 16);
             var dataAligned = new IntPtr(16 * (((long)base_ptr + 15) / 16));
             Marshal.Copy(data, 0, dataAligned, data.Length);
             return dataAligned;
@@ -127,11 +130,15 @@ namespace ACLLibs
         {
             var decompressedClip = new DecompressedClip();
 
-            var dataPtr = Marshal.AllocHGlobal(data.Length + 8);
+            // Same 16-byte headroom fix as AlignAndCopyData. Note the data copy previously wrote to
+            // the unaligned base pointer while the aligned pointer was handed to the native call,
+            // so the decompressor read from an offset the data was never written to whenever
+            // AllocHGlobal happened to return a non-16-aligned block.
+            var dataPtr = Marshal.AllocHGlobal(data.Length + 16);
             var dataAligned = new IntPtr(16 * (((long)dataPtr + 15) / 16));
-            Marshal.Copy(data, 0, dataPtr, data.Length);
+            Marshal.Copy(data, 0, dataAligned, data.Length);
 
-            var dbPtr = Marshal.AllocHGlobal(db.Length + 8);
+            var dbPtr = Marshal.AllocHGlobal(db.Length + 16);
             var dbAligned = new IntPtr(16 * (((long)dbPtr + 15) / 16));
             Marshal.Copy(db, 0, dbAligned, db.Length);
 

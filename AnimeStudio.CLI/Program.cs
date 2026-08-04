@@ -172,16 +172,57 @@ namespace AnimeStudio.CLI
                     var toReadFile = ImportHelper.ProcessingSplitFiles(files.ToList());
 
                     var fileList = new List<string>(toReadFile);
-                    foreach (var file in fileList)
+
+                    // --model_with_anims can only work if the model, its Avatar and the animation
+                    // clips are resident in the same session, so it implies --load_all.
+                    var loadAll = o.LoadAll || o.ModelWithAnims;
+                    Exporter.EmbedAllAnimationClips = o.ModelWithAnims;
+
+                    if (loadAll)
                     {
-                        assetsManager.LoadFiles(file);
+                        Logger.Info($"Loading all {fileList.Count} files into a single session...");
+                        assetsManager.LoadFiles(fileList.ToArray());
                         if (assetsManager.assetsFileList.Count > 0)
                         {
                             BuildAssetData(classTypeFilter, o.NameFilter, o.ContainerFilter, ref i);
+
+                            if (o.ModelWithAnims)
+                            {
+                                // Collect every AnimationClip that got parsed, regardless of whether it
+                                // survived the export filters, and hand it to the model exporter.
+                                var clipPool = new List<AnimationClip>();
+                                foreach (var assetsFile in assetsManager.assetsFileList)
+                                {
+                                    foreach (var asset in assetsFile.Objects)
+                                    {
+                                        if (asset is AnimationClip clip)
+                                        {
+                                            clipPool.Add(clip);
+                                        }
+                                    }
+                                }
+                                Exporter.AnimationClipPool = clipPool;
+                                Logger.Info($"Collected {clipPool.Count} AnimationClip(s) for embedding.");
+                            }
+
                             ExportAssets(o.Output.FullName, exportableAssets, o.GroupAssetsType, o.AssetExportType);
                         }
                         exportableAssets.Clear();
                         assetsManager.Clear();
+                    }
+                    else
+                    {
+                        foreach (var file in fileList)
+                        {
+                            assetsManager.LoadFiles(file);
+                            if (assetsManager.assetsFileList.Count > 0)
+                            {
+                                BuildAssetData(classTypeFilter, o.NameFilter, o.ContainerFilter, ref i);
+                                ExportAssets(o.Output.FullName, exportableAssets, o.GroupAssetsType, o.AssetExportType);
+                            }
+                            exportableAssets.Clear();
+                            assetsManager.Clear();
+                        }
                     }
                 }
             }

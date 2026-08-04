@@ -114,7 +114,7 @@ namespace AnimeStudio.GUI
             loadSelected.Name = "loadSelected";
             loadSelected.Size = new System.Drawing.Size(218, 31);
             loadSelected.TabIndex = 2;
-            loadSelected.Text = "Load Selected";
+            loadSelected.Text = "Load Selected (+Shift = add)";
             loadSelected.UseVisualStyleBackColor = false;
             loadSelected.Click += loadSelected_Click;
             // 
